@@ -323,7 +323,9 @@ let P = { cleared:0, coins:0, stars:{}, skin:"default", skins:["default"], up:{}
 try { const s = JSON.parse(localStorage.getItem("echoDrift")||"null");
   if(s){ P = Object.assign({ cleared:0, coins:0, stars:{}, skin:"default", skins:["default"], up:{} }, s);
     if(!Array.isArray(P.skins)) P.skins=["default"]; if(!P.skins.includes("default")) P.skins.unshift("default");
-    if(!P.up||typeof P.up!=="object") P.up={}; if(!SKINS.find(k=>k.id===P.skin)) P.skin="default"; }
+    if(!P.up||typeof P.up!=="object") P.up={}; if(!SKINS.find(k=>k.id===P.skin)) P.skin="default";
+    if(!P.stars||typeof P.stars!=="object"||Array.isArray(P.stars)) P.stars={};
+    if(typeof P.cleared!=="number"||P.cleared<0) P.cleared=0; if(typeof P.coins!=="number"||P.coins<0) P.coins=0; }
 } catch(e){}
 function saveP(){ try{ localStorage.setItem("echoDrift", JSON.stringify(P)); }catch(e){} }
 function totalStars(){ return Object.values(P.stars).reduce((a,b)=>a+b,0); }
@@ -528,11 +530,19 @@ function buildLevel(idx){
       if(cfg) break;
     }
   }
-  if(!cfg) cfg = tryBuild(0,false) || tryBuild(0,false);
+  if(!cfg){ // guaranteed-solvable open board so cfg is never null before it is dereferenced
+    const grid=mkGrid([],[]); const items=[]; const order=["joy","fear","love","anger"]; let placed=0;
+    for(let r=0;r<rows&&placed<need;r++) for(let c=0;c<cols&&placed<need;c++){ if((r===start.r&&c===start.c)||(r===core.r&&c===core.c)) continue; items.push({r,c,type:order[placed%4],got:false}); placed++; }
+    cfg={ voids:[],thorns:[],fragile:[],ice:[],portals:[],gates:[],keyPos:null,shadows:[],items,_grid:grid };
+  }
 
   cfg.name=LEVEL_NAMES[idx]; cfg.idx=idx; cfg.chapter=ch; cfg.cols=cols; cfg.rows=rows;
   cfg.wave=wave; cfg.need=need; cfg.dirs=dirs; cfg.start=start; cfg.core=core;
-  cfg.tile=pal.tile; cfg.flood=pal.flood; cfg.drift=hasDrift?["left","right","up","down"][idx%4]:null;
+  cfg.tile=pal.tile; cfg.flood=pal.flood;
+  // drift runs perpendicular to the flood and biases toward the core, never back into the flood origin
+  let drift=null;
+  if(hasDrift){ const fd=dirs[0]; if(fd==="left"||fd==="right") drift=(core.r>start.r)?"down":"up"; else drift=(core.c>start.c)?"right":"left"; }
+  cfg.drift=drift;
   _levelCache[idx]=cfg;
   return cfg;
 
@@ -658,7 +668,7 @@ window.__validateAll=function(){
 
 /* ============================ GAME ============================ */
 const cv = document.getElementById("gameCanvas"), ctx = cv.getContext("2d");
-let COLS, ROWS, CW, CH, cell, padX, padY, state, levelIdx=0, raf, lastT, paused=false;
+let COLS, ROWS, CW, CH, cell, padX, padY, state, levelIdx=0, raf, lastT, paused=false, rushTimer=0, overlayMode="none";
 function resize(){
   const w=cv.parentElement.clientWidth; cv.width=w; cv.height=Math.round(w*0.65);
   CW=cv.width; CH=cv.height; cell=Math.min(CW/(COLS+0.6),CH/(ROWS+0.6));
@@ -707,7 +717,10 @@ function beginLevel(idx){
   const items=L.items.map(it=>({r:it.r,c:it.c,type:it.type,got:false}));
   const baseStab=100;
   const calm = (P.up.calm ? -1.3 : 0) - 0.5; // small universal grace so the start tile never floods on the first tick
-  const floods=L.dirs.map(d=>({ dir:d, idx:-1, timer:calm, interval:L.wave, base:L.wave }));
+  // normalize time-to-core by the axis each flood sweeps, so difficulty climbs smoothly regardless of flood direction.
+  // stagger a 2nd (dual) flood by ~0.9s so the spawn always has a clean single-direction escape.
+  const R = Math.max(8, 18 - 9*(idx/(TOTAL_LEVELS-1)));
+  const floods=L.dirs.map((d,i)=>{ const span=(d==="left"||d==="right")?COLS:ROWS; const intv=Math.max(0.45,Math.min(3.0, R/span)); return { dir:d, idx:-1, timer:calm - i*0.9, interval:intv, base:intv }; });
   state={ tiles, items, mem:{r:s.r,c:s.c,px:gx(s.c),py:gy(s.r),blink:0,invuln:0},
     core:co, powers:{joy:0,fear:0,love:0,anger:0}, floods, tileCol:L.tile, floodCol:L.flood,
     freeze:0, stability:baseStab, running:true, dashing:0, particles:[], floaters:[], shake:0,
@@ -723,6 +736,7 @@ function beginLevel(idx){
   document.getElementById("gFloodDir").title="Flood rises from "+L.dirs.map(d=>DIR_FROM[d]).join(" & ");
   document.getElementById("overlay").classList.add("hidden");
   document.getElementById("rushBanner").classList.remove("show");
+  if(rushTimer){ clearTimeout(rushTimer); rushTimer=0; } overlayMode="none";
   syncMuteBtn();
   updateGoal(); updatePowers(); updateStab();
   const fl = L.dirs.length>1 ? "Two floods close in "+L.dirs.map(d=>DIR_ARROW[d]).join(" ") : "🌊 Flood rises from "+DIR_FROM[L.dirs[0]]+" "+DIR_ARROW[L.dirs[0]];
@@ -763,12 +777,12 @@ function maybeHint(L){
   for(const k of order){ if(present[k] && !SEEN[k]){ markSeen(k); showHint(HINTS[k]); return; } }
 }
 function showHint(h){
-  paused=true;
+  paused=true; overlayMode="hint";
   const ov=document.getElementById("overlay");
   ov.innerHTML='<div class="ov-icon">'+h.i+'</div><div class="ov-title">'+h.t+'</div>'+
     '<div class="ov-text">'+h.x+'</div><div class="ov-row"><button class="ov-btn" id="hintBtn">Got it ▶</button></div>';
   ov.classList.remove("hidden");
-  document.getElementById("hintBtn").onclick=()=>{ paused=false; ov.classList.add("hidden"); sfx("move"); };
+  document.getElementById("hintBtn").onclick=()=>{ overlayMode="none"; paused=false; ov.classList.add("hidden"); sfx("move"); };
 }
 
 /* ---- input ---- */
@@ -780,13 +794,15 @@ cv.addEventListener("click", e=>{
   if(!inB(r,c)) return;
   if(r!==state.mem.r && c!==state.mem.c) return; // orthogonal only
   const reach=state.dashing>0?2:1, dist=Math.abs(r-state.mem.r)+Math.abs(c-state.mem.c);
-  const t=state.tiles[r][c];
-  if(dist>0&&dist<=reach && (t.alive&&!t.void)) moveMem(r,c);
+  const isCore=(r===state.core.r&&c===state.core.c);
+  // gate/void/lock handled by steppable(); core passes through so its lock message still shows
+  if(dist>0&&dist<=reach && (isCore || steppable(r,c))) moveMem(r,c);
 });
 
 function moveMem(r,c){
   if(!state||!state.running) return;
   if(r===state.core.r&&c===state.core.c&&!coreUnlocked()){ setMsg("🔒 Locked — need "+(state.need-state.collected)+" more shard"+(state.need-state.collected>1?"s":"")); sfx("err"); return; }
+  { const tgt=state.tiles[r][c]; if(tgt.gate&&!tgt.gateOpen){ setMsg("🔒 A locked gate — find the key 🗝"); sfx("err"); return; } } // no input path may cross a closed gate
   const dr=Math.sign(r-state.mem.r), dc=Math.sign(c-state.mem.c);
   const oR=state.mem.r, oC=state.mem.c;
   enterTile(r,c,dr,dc,0,false);
@@ -867,7 +883,8 @@ function triggerRush(){
   document.getElementById("rushBanner").classList.add("show");
   setMsg("⚡ Core unlocked! HURRY to the core ◆!"); sfx("unlock");
   for(let i=0;i<16;i++) state.particles.push({x:gx(state.core.c),y:gy(state.core.r),vx:(Math.random()-.5)*5,vy:(Math.random()-.5)*5,life:1.2,col:"#5DCAA5"});
-  setTimeout(()=>{ if(state) document.getElementById("rushBanner").classList.remove("show"); },2500);
+  if(rushTimer) clearTimeout(rushTimer);
+  rushTimer=setTimeout(()=>{ rushTimer=0; document.getElementById("rushBanner").classList.remove("show"); },2500);
 }
 function winLevel(){
   state.running=false; sfx("win");
@@ -934,11 +951,11 @@ function floodLine(f){
   if(d==="left"||d==="right"){
     if(f.idx>=COLS) return;
     const c = d==="left" ? f.idx : COLS-1-f.idx;
-    for(let r=0;r<ROWS;r++){ if(r===cr&&c===cc) continue; const t=state.tiles[r][c]; if(t.alive&&!t.void) t.fading=Math.max(t.fading,1); }
+    for(let r=0;r<ROWS;r++){ if(Math.abs(r-cr)+Math.abs(c-cc)<=1) continue; const t=state.tiles[r][c]; if(t.alive&&!t.void) t.fading=Math.max(t.fading,1); }
   } else {
     if(f.idx>=ROWS) return;
     const r = d==="top" ? f.idx : ROWS-1-f.idx;
-    for(let c=0;c<COLS;c++){ if(r===cr&&c===cc) continue; const t=state.tiles[r][c]; if(t.alive&&!t.void) t.fading=Math.max(t.fading,1); }
+    for(let c=0;c<COLS;c++){ if(Math.abs(r-cr)+Math.abs(c-cc)<=1) continue; const t=state.tiles[r][c]; if(t.alive&&!t.void) t.fading=Math.max(t.fading,1); }
   }
 }
 function floodEdge(f){
@@ -1163,25 +1180,28 @@ function draw(){
   ctx.restore();
 }
 function rr(x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); }
-function loop(t){ if(!lastT) lastT=t; const dt=Math.min(0.05,(t-lastT)/1000); lastT=t; update(dt); draw(); raf=requestAnimationFrame(loop); }
+function loop(t){ if(!state){ raf=0; return; } if(!lastT) lastT=t; const dt=Math.min(0.05,(t-lastT)/1000); lastT=t; update(dt); draw(); raf=requestAnimationFrame(loop); }
 
 /* ============ PAUSE / RESULT ============ */
 function pauseGame(){
   if(!state||!state.running) return;
+  if(overlayMode==="hint"||overlayMode==="result") return; // don't let a pause key clobber a tutorial/result card
   paused=!paused;
   if(paused){
+    overlayMode="pause";
     const ov=document.getElementById("overlay");
     ov.innerHTML='<div class="ov-icon">⏸</div><div class="ov-title">Paused</div><div class="ov-row"><button class="ov-btn" id="resumeBtn">Resume</button><button class="ov-btn ghost" id="restartBtn">↺ Restart</button><button class="ov-btn ghost" id="quitBtn">🗺️ Map</button></div>';
     ov.classList.remove("hidden");
-    document.getElementById("resumeBtn").onclick=()=>{ paused=false; ov.classList.add("hidden"); };
-    document.getElementById("restartBtn").onclick=()=>{ ov.classList.add("hidden"); beginLevel(levelIdx); };
+    document.getElementById("resumeBtn").onclick=()=>{ overlayMode="none"; paused=false; ov.classList.add("hidden"); };
+    document.getElementById("restartBtn").onclick=()=>{ overlayMode="none"; ov.classList.add("hidden"); beginLevel(levelIdx); };
     document.getElementById("quitBtn").onclick=()=>quitToMap();
-  } else document.getElementById("overlay").classList.add("hidden");
+  } else { overlayMode="none"; document.getElementById("overlay").classList.add("hidden"); }
 }
 function quitToMap(){ const ci=Math.floor(levelIdx/LEVELS_PER_CH); stopGame(); goMap(ci); }
-function stopGame(){ if(state) state.running=false; paused=false; }
+function stopGame(){ if(state) state.running=false; paused=false; overlayMode="none"; if(raf){ cancelAnimationFrame(raf); raf=0; lastT=0; } if(rushTimer){ clearTimeout(rushTimer); rushTimer=0; } }
 
 function showResult(icon,title,stars,score,coins,got,need,text,btn,cb,win){
+  overlayMode="result";
   const ov=document.getElementById("overlay");
   const starsHtml = win!==false ? '<div class="ov-stars">'+("⭐".repeat(stars)+"☆".repeat(3-stars))+'</div>' : '';
   const btnHtml = btn ? '<button class="ov-btn" id="ovBtn">'+btn+'</button>' : '';
@@ -1238,7 +1258,7 @@ window.addEventListener("resize", ()=>{
 window.goHome=goHome; window.goChapters=goChapters; window.goMap=goMap; window.goShop=goShop; window.goSettings=goSettings;
 window.resetProgress=resetProgress; window.pauseGame=pauseGame; window.quitToMap=quitToMap; window.usePower=usePower; window.beginPendingLevel=beginPendingLevel;
 
-updateHome(); syncMuteBtn();
+try{ updateHome(); syncMuteBtn(); }catch(e){ P={cleared:0,coins:0,stars:{},skin:"default",skins:["default"],up:{}}; updateHome(); syncMuteBtn(); }
 </script>
 </body>
 </html>
