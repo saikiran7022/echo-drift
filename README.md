@@ -24,7 +24,7 @@ A single-file HTML5 canvas puzzle game. You are a fading memory drifting across 
 
 ## Controls
 
-- **Move:** tap a tile next to your spirit, or use arrow keys / WASD
+- **Move:** tap a tile next to your spirit, **swipe/slide** in a direction (slide further to move several tiles fast), or use arrow keys / WASD
 - **Powers:** tap a power, or press 1–4
 - **Pause:** Space / Esc / P · **Mute:** M
 

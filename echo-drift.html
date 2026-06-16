@@ -787,6 +787,7 @@ function showHint(h){
 
 /* ---- input ---- */
 cv.addEventListener("click", e=>{
+  if(swipedT && Date.now()-swipedT<450) return; // a swipe just moved us — don't also tap-move
   if(!state||!state.running||paused) return;
   const rect=cv.getBoundingClientRect();
   const x=(e.clientX-rect.left)*(cv.width/rect.width), y=(e.clientY-rect.top)*(cv.height/rect.height);
@@ -798,6 +799,32 @@ cv.addEventListener("click", e=>{
   // gate/void/lock handled by steppable(); core passes through so its lock message still shows
   if(dist>0&&dist<=reach && (isCore || steppable(r,c))) moveMem(r,c);
 });
+
+/* ---- swipe / slide to move (touch) ---- */
+/* Each tile-width of finger travel steps once in the dominant direction, so a quick
+   flick moves one tile and a longer slide moves several tiles fast. Small touches fall
+   through to the tap-to-move click handler above. */
+let tDrag=false, tAx=0, tAy=0, tStepPx=0, swipedT=0;
+cv.addEventListener("touchstart", e=>{
+  if(!state||!state.running||paused || e.touches.length!==1) return;
+  const t=e.touches[0]; tDrag=true; tAx=t.clientX; tAy=t.clientY;
+  const rect=cv.getBoundingClientRect();
+  tStepPx=cell*(rect.width/cv.width); // one tile, in CSS pixels
+}, {passive:false});
+cv.addEventListener("touchmove", e=>{
+  if(!tDrag||!state||!state.running||paused) return;
+  const t=e.touches[0]; let dx=t.clientX-tAx, dy=t.clientY-tAy, moved=false;
+  while(Math.max(Math.abs(dx),Math.abs(dy))>=tStepPx){
+    if(Math.abs(dx)>=Math.abs(dy)){ const d=dx>0?1:-1; tryStep(0,d); tAx+=d*tStepPx; }
+    else                          { const d=dy>0?1:-1; tryStep(d,0); tAy+=d*tStepPx; }
+    dx=t.clientX-tAx; dy=t.clientY-tAy; moved=true;
+  }
+  if(moved){ swipedT=Date.now(); e.preventDefault(); }
+}, {passive:false});
+cv.addEventListener("touchend", e=>{
+  tDrag=false;
+  if(swipedT && Date.now()-swipedT<450) e.preventDefault(); // suppress the trailing click
+}, {passive:false});
 
 function moveMem(r,c){
   if(!state||!state.running) return;
